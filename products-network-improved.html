@@ -253,7 +253,7 @@
         
         if (productId) {
             // 如果有产品 ID，加载产品数据并更新 SEO
-            fetch('https://cdn.jsdelivr.net/gh/carvalauto/carvalauto.github.io@main/products.json?t=' + Date.now())
+            fetch('/products.json?t=' + Date.now())
                 .then(r => r.json())
                 .then(products => {
                     const product = products.find(p => p.id == productId || p.id === parseInt(productId));
@@ -578,7 +578,7 @@ setInterval(async function() {
 async function checkForUpdates() {
     try {
         var cachedCount = productsData.length;
-        var resp = await fetch('https://cdn.jsdelivr.net/gh/carvalauto/carvalauto.github.io@main/products.json?t=' + Date.now());
+        var resp = await fetch('/products.json?t=' + Date.now());
         if (resp.ok) {
             var data = await resp.json();
             if (Array.isArray(data) && data.length !== cachedCount) {
@@ -594,7 +594,7 @@ async function fetchLatestProducts() {
     // 🚨 优先使用 GitHub Raw（无 CDN 缓存），确保获取最新数据
     var urls = [
         'https://raw.githubusercontent.com/carvalauto/carvalauto.github.io/main/products.json?_=' + Date.now(),
-        'https://cdn.jsdelivr.net/gh/carvalauto/carvalauto.github.io@main/products.json?_=' + Date.now()
+        '/products.json?_=' + Date.now()
     ];
     
     for (var i = 0; i < urls.length; i++) {

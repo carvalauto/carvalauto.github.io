@@ -296,7 +296,16 @@
             // 解码 Base64 数据
             var productsContent = atob(productsData.content);
             var inquiriesContent = atob(inquiriesData.content);
-            
+
+            // 安全阀：GitHub 上的 products.json 是旧备份（数量远少于 OSS），
+            // 直接覆盖会把 OSS 上之后采集的所有产品清掉。
+            var ghCount = -1;
+            try { var gl = JSON.parse(productsContent); ghCount = Array.isArray(gl) ? gl.length : -1; } catch (e0) {}
+            var ossCount = (allProducts && allProducts.length) || 0;
+            if (ghCount >= 0 && ossCount > 0 && ghCount < ossCount) {
+                throw new Error('已取消同步：GitHub 只有 ' + ghCount + ' 个产品，OSS 有 ' + ossCount + ' 个，直接覆盖会丢失新产品');
+            }
+
             showToast('✅ 已从 GitHub 获取数据！', false);
             showToast('正在同步到 OSS...', false);
             
@@ -748,9 +757,18 @@
         if (!r.ok) {
           var detail = '';
           try { detail = (await r.text()).slice(0, 160); } catch (e) {}
+          if (r.status === 401 || r.status === 403) {
+            throw new Error('未授权(' + r.status + ')：Cloudflare Access 可能未登录或已过期，请先打开 https://carvalautopart.com/api/health 完成登录再重试');
+          }
           throw new Error('Worker OSS PUT ' + r.status + (detail ? ' - ' + detail : ''));
         }
         return r;
+      } catch (fe) {
+        var fm = String((fe && fe.message) || fe);
+        if (fm === 'Failed to fetch') {
+          throw new Error('后台接口连不上（多半是 Cloudflare Access 未登录/已过期）：请先打开 https://carvalautopart.com/api/health 完成登录再重试');
+        }
+        throw fe;
       } finally {
         clearTimeout(timeoutId);
       }
@@ -817,9 +835,31 @@
         };
       });
     }
-    function uploadIndexArray(arr) {
+    function uploadIndexArray(arr, removedId) {
       try {
-        return workerPut('products-index.json', JSON.stringify(arr), 'application/json').catch(function(e) {
+        var local = Array.isArray(arr) ? arr : [];
+        return (async function() {
+          // 先取线上索引，把“页面打开之后新采集的产品”合并进来，
+          // 避免用页面内存里的旧列表把它们从索引里抹掉。
+          var remote = [];
+          try {
+            var rr = await fetch('https://carvalauto-products.oss-cn-hangzhou.aliyuncs.com/products-index.json?t=' + Date.now());
+            if (rr.ok) { var rj = await rr.json(); if (Array.isArray(rj)) remote = rj; }
+          } catch (e1) {}
+          var merged;
+          if (remote.length) {
+            var localIds = {};
+            local.forEach(function(p) { localIds[String(p.id)] = 1; });
+            merged = remote.filter(function(p) { return !localIds[String(p.id)]; }).concat(local);
+          } else {
+            merged = local;
+          }
+          if (removedId) {
+            var rid = String(removedId);
+            merged = merged.filter(function(p) { return String(p.id) !== rid; });
+          }
+          await workerPut('products-index.json', JSON.stringify(merged), 'application/json');
+        })().catch(function(e) {
           console.warn('[Index] 上传失败（不影响使用）:', e.message);
         });
       } catch (e) { return Promise.resolve(); }
@@ -881,7 +921,11 @@
         try { j = await r.json(); } catch (e) {}
         if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
       } catch (e) {
-        console.warn('[Patch] 单条更新失败，回退完整写入:', e.message);
+        var em = String((e && e.message) || e);
+        if (em === 'unauthorized' || em === 'Failed to fetch' || em.indexOf('HTTP 401') !== -1 || em.indexOf('HTTP 403') !== -1) {
+          throw new Error('后台接口未授权（Cloudflare Access 可能未登录或已过期）：请先打开 https://carvalautopart.com/api/health 完成登录再重试。原始错误: ' + em);
+        }
+        console.warn('[Patch] 单条更新失败，回退完整写入:', em);
         var list = await fetchFullProductsJson();
         var p = list.find(function(x) { return String(x.id) === String(id); });
         if (!p) throw new Error('未找到产品 ID=' + id);
@@ -1846,7 +1890,7 @@
                 var idxAfterDelete = buildProductsIndex(newList);
                 allProducts = idxAfterDelete;
                 saveIndexCache(idxAfterDelete, '');
-                uploadIndexArray(idxAfterDelete);
+                uploadIndexArray(idxAfterDelete, targetId);
                 renderProducts();
                 broadcastDataChange('delete', targetId);
                 showSuccessModal('删除成功！', '商品已从网站移除');
