@@ -352,6 +352,115 @@
     </script>
 </head>
 <body>
+<script>
+    // ===== 后台密钥（不再依赖 Cloudflare Access 登录）=====
+    // 以前后台调 /api/*，那些接口在 Cloudflare Access 后面，登录态一过期，
+    // 保存 / 发布 / 删除 / AI 全部 "Failed to fetch"。
+    // 现在自动改走 /plugin-api/*，只校验 x-plugin-key（就是采集插件的 PLUGIN_KEY）。
+    // 密钥只存在本机浏览器 localStorage，不写进任何公开文件。
+    (function() {
+        var KEY_STORE = 'carval_plugin_key';
+        function getKey() { try { return localStorage.getItem(KEY_STORE) || ''; } catch (e) { return ''; } }
+        function setKey(k) { try { localStorage.setItem(KEY_STORE, k); } catch (e) {} }
+
+        var origFetch = window.fetch;
+        // /api/xxx（相对路径或绝对地址）→ /plugin-api/xxx + x-plugin-key
+        window.fetch = function(input, init) {
+            var url = (typeof input === 'string') ? input : ((input && input.url) || '');
+            var isApi = /^https?:\/\/carvalautopart\.com\/api\//.test(url) || /^\/api\//.test(url);
+            if (!isApi) return origFetch.apply(this, arguments);
+            // 密钥是可选的：没设置时保持原行为（/api + Cloudflare 登录）
+            var __k = getKey();
+            if (!__k) return origFetch.apply(this, arguments);
+            var newUrl = url.replace(/^https?:\/\/carvalautopart\.com\/api\//, '/plugin-api/')
+                            .replace(/^\/api\//, '/plugin-api/');
+            var opts = Object.assign({}, init || {});
+            var headers = new Headers(opts.headers || {});
+            var k = getKey();
+            if (k) headers.set('x-plugin-key', k);
+            opts.headers = headers;
+            return origFetch.call(this, newUrl, opts).then(function(resp) {
+                if (resp.status === 401) showKeyModal('密钥无效或未填写');
+                return resp;
+            });
+        };
+
+        function testKey(k) {
+            return origFetch.call(window, '/plugin-api/health?t=' + Date.now(), {
+                headers: { 'x-plugin-key': k }, cache: 'no-store'
+            });
+        }
+
+        function showKeyModal(reason) {
+            if (document.getElementById('keyModal')) return;
+            var d = document.createElement('div');
+            d.id = 'keyModal';
+            d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(8,12,18,.95);display:flex;align-items:center;justify-content:center;color:#fff;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif';
+            d.innerHTML = '<div style="max-width:520px;padding:34px;text-align:center">' +
+                '<div style="font-size:44px">\uD83D\uDD11</div>' +
+                '<h2 style="margin:10px 0 6px;font-size:20px">设置后台密钥（可选，设置一次后免登录）</h2>' +
+                '<p style="opacity:.85;line-height:1.8;font-size:14px;margin:0">' +
+                  '把采集插件里的 <b>PLUGIN_KEY</b> 复制到这里。<br>' +
+                  '位置：chrome://extensions → 采集插件 → 详细信息 → <b>扩展程序选项</b> → PLUGIN_KEY。<br>' +
+                  '<span style="opacity:.7">设置一次本机记住，以后发布 / 保存 / 删除 / AI 都不用再登录 Cloudflare。</span>' +
+                '</p>' +
+                (reason ? '<p style="opacity:.85;font-size:13px;margin:10px 0 0;color:#ffb4b4">' + reason + '</p>' : '') +
+                '<input id="keyInput" type="password" placeholder="粘贴 PLUGIN_KEY" autocomplete="off" style="margin-top:18px;width:100%;box-sizing:border-box;padding:12px 14px;border-radius:8px;border:1px solid rgba(255,255,255,.25);background:#111a24;color:#fff;font-size:15px">' +
+                '<div style="margin-top:14px;display:flex;gap:10px;justify-content:center">' +
+                '<button id="keySave" style="padding:12px 26px;border:0;border-radius:8px;background:#D62B2B;color:#fff;font-size:15px;cursor:pointer">保存并验证</button>' +
+                '<button id="keyLater" style="padding:12px 20px;border:1px solid rgba(255,255,255,.3);border-radius:8px;background:transparent;color:#fff;font-size:15px;cursor:pointer">稍后</button>' +
+                '</div>' +
+                '<p id="keyMsg" style="margin-top:14px;font-size:13px;min-height:18px"></p>' +
+                '</div>';
+            document.body.appendChild(d);
+            var input = document.getElementById('keyInput');
+            var msg = document.getElementById('keyMsg');
+            if (getKey()) input.value = getKey();
+            function save() {
+                var k = (input.value || '').trim();
+                if (!k) { msg.style.color = '#ffb4b4'; msg.textContent = '请先粘贴 PLUGIN_KEY'; return; }
+                msg.style.color = '#fff'; msg.textContent = '正在验证…';
+                testKey(k).then(function(r) {
+                    if (r.ok) {
+                        setKey(k);
+                        msg.style.color = '#7CFC98'; msg.textContent = '✅ 验证通过，正在刷新…';
+                        setTimeout(function() { location.reload(); }, 600);
+                    } else {
+                        msg.style.color = '#ffb4b4';
+                        msg.textContent = '❌ 密钥不对（HTTP ' + r.status + '），请核对后重试';
+                    }
+                }).catch(function(e) {
+                    msg.style.color = '#ffb4b4';
+                    msg.textContent = '❌ 网络错误：' + e.message;
+                });
+            }
+            document.getElementById('keySave').addEventListener('click', save);
+            input.addEventListener('keydown', function(e) { if (e.key === 'Enter') save(); });
+            document.getElementById('keyLater').addEventListener('click', function() { d.remove(); });
+            setTimeout(function() { try { input.focus(); } catch (e) {} }, 50);
+        }
+
+        // 页面加载自检：没有密钥 / 密钥失效 → 直接弹框
+        function boot() {
+            var wantSetup = /setup[-_]?key/i.test(location.hash || '');
+            if (!getKey()) {
+                if (wantSetup) showKeyModal('未设置密钥（可选）');
+                else console.log('[Key] 未设置插件密钥：后台继续走 Cloudflare Access 登录；如需免登录，打开 admin.html#setup-key');
+                return;
+            }
+            testKey(getKey()).then(function(r) {
+                if (r.ok) { console.log('[Key] 后台密钥正常，接口走 /plugin-api'); }
+                else { showKeyModal('密钥已失效（HTTP ' + r.status + '）'); }
+            }).catch(function(e) { console.warn('[Key] 自检网络错误:', e.message); });
+        }
+        window.addEventListener('hashchange', function() {
+            if (/setup[-_]?key/i.test(location.hash || '')) showKeyModal('未设置密钥（可选）');
+        });
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+        else boot();
+    })();
+</script>
+
     <div id="updateBanner" class="update-banner">
         <i class="fas fa-sync-alt"></i> 检测到网站数据已更新 
         <button onclick="forceRefresh()">立即刷新</button>
@@ -729,7 +838,7 @@
     var GITHUB_TOKENS = ['ghp_worker'];
     var activePatIndex = 0;
     var GH_TOKEN = 'ghp_worker';  // Worker 模式：真正的 PAT 在 Worker 服务端
-    // Worker 模式：后台通过 /api/* 调用 Cloudflare Worker，Key 不在浏览器
+    // Worker 模式：后台通过 /plugin-api/* 调用 Cloudflare Worker（x-plugin-key），Key 不在浏览器
     var OSS_CONFIG = {
       endpoint: 'https://carvalautopart.com/api/oss',
       productsUrl: 'https://carvalautopart.com/api/oss/products.json',
@@ -758,7 +867,7 @@
           var detail = '';
           try { detail = (await r.text()).slice(0, 160); } catch (e) {}
           if (r.status === 401 || r.status === 403) {
-            throw new Error('未授权(' + r.status + ')：Cloudflare Access 可能未登录或已过期，请先打开 https://carvalautopart.com/api/health 完成登录再重试');
+            throw new Error('未授权(' + r.status + ')：后台密钥无效或未设置 —— 刷新后台，在弹窗里粘贴采集插件的 PLUGIN_KEY 后重试');
           }
           throw new Error('Worker OSS PUT ' + r.status + (detail ? ' - ' + detail : ''));
         }
@@ -766,7 +875,7 @@
       } catch (fe) {
         var fm = String((fe && fe.message) || fe);
         if (fm === 'Failed to fetch') {
-          throw new Error('后台接口连不上（多半是 Cloudflare Access 未登录/已过期）：请先打开 https://carvalautopart.com/api/health 完成登录再重试');
+          throw new Error('后台接口连不上：请检查网络，或刷新后台重新填写 PLUGIN_KEY');
         }
         throw fe;
       } finally {
@@ -923,7 +1032,7 @@
       } catch (e) {
         var em = String((e && e.message) || e);
         if (em === 'unauthorized' || em === 'Failed to fetch' || em.indexOf('HTTP 401') !== -1 || em.indexOf('HTTP 403') !== -1) {
-          throw new Error('后台接口未授权（Cloudflare Access 可能未登录或已过期）：请先打开 https://carvalautopart.com/api/health 完成登录再重试。原始错误: ' + em);
+          throw new Error('后台接口未授权：密钥无效或未设置，请刷新后台重新粘贴 PLUGIN_KEY。原始错误: ' + em);
         }
         console.warn('[Patch] 单条更新失败，回退完整写入:', em);
         var list = await fetchFullProductsJson();
@@ -4730,69 +4839,149 @@ var CATEGORY_CONTENT = {
     var allPublishedProducts = [];
     var filteredPublishedProducts = [];
 
+    // ===== v2.7.0 秒开预览：先出页面，完整数据 / AI 文案后台补 =====
+    var previewOpenToken = 0;
+    var previewEdited = false;
+    var previewPublishing = false;
+    var previewFullPromise = null;
+    var previewFullDone = true;
+    var previewAIPromise = null;
+    var previewAIReady = true;
+
+    // 用户一改输入框就标记，后台补全不再覆盖他改过的内容
+    (function bindPreviewEditTracker() {
+        function bind() {
+            var modal = document.getElementById('previewSEOModal');
+            if (modal && !modal.__editBound) {
+                modal.__editBound = true;
+                modal.addEventListener('input', function() { previewEdited = true; });
+            }
+        }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+        else bind();
+    })();
+
+    function getProductForPreview(productId) {
+        var pools = [allPendingProducts, filteredPendingProducts, allProducts, allPublishedProducts];
+        for (var i = 0; i < pools.length; i++) {
+            var arr = pools[i];
+            if (!arr || !arr.length) continue;
+            for (var j = 0; j < arr.length; j++) {
+                if (String(arr[j].id) === String(productId)) return arr[j];
+            }
+        }
+        return null;
+    }
+
+    function buildPreviewState(product, aiContent) {
+        var catKey = detectCategory(product.name || product.title || '');
+        var baseContent = CATEGORY_CONTENT[catKey] || CATEGORY_CONTENT['general'];
+        var catContent = mergeProductContentAI(baseContent, aiContent);
+        var existingSeo = product.seo_url || '';
+        var fileName = existingSeo ? String(existingSeo).split('/').pop() : '';
+        if (!fileName || fileName.indexOf('.html') === -1) {
+            fileName = generateSlug(product.name || product.title, product.id) + '.html';
+        }
+        var filePath = 'products/' + fileName;
+        var url = 'https://carvalautopart.com/' + filePath;
+        var productSchema = buildProductSchema(product, url, catContent);
+        var howtoSchema = buildHowToSchema(product, catContent);
+        var faqSchema = buildFAQSchema(product, catContent, aiContent && aiContent.faq);
+        var html = buildSEOHtml(product, catContent, productSchema, howtoSchema, faqSchema);
+        return {
+            productId: product.id,
+            product: product,
+            catKey: catKey,
+            catContent: catContent,
+            aiContent: aiContent || null,
+            html: html,
+            filePath: filePath,
+            url: url
+        };
+    }
+
+    function fillPreviewForm(product, state) {
+        document.getElementById('previewSEOTitle').textContent = '预览 / 编辑 - ' + String(product.name || product.title || product.id || '').slice(0, 60);
+        document.getElementById('edit_seo_title').value = product.title || product.name || '';
+        document.getElementById('edit_seo_description').value = product.seo_description || product.description || '';
+        document.getElementById('edit_seo_keywords').value = product.seo_keywords || '';
+        document.getElementById('edit_h2').value = product.h2 || (state.catContent && state.catContent.h2) || generateAIH2(product, state.catContent);
+        document.getElementById('edit_price').value = product.price || '';
+        document.getElementById('edit_description').value = (state.catContent && state.catContent.description) || product.description || '';
+    }
+
+    function showPreviewState(state) {
+        previewSEOState = state;
+        var frame = document.getElementById('previewSEOFrame');
+        if (frame) frame.srcdoc = state.html;
+    }
+
     async function previewAndEditPendingSEOPage(productId) {
         if (isSubmitting) { showToast('正在处理中，请稍候...', true); return; }
+        var token = ++previewOpenToken;
+        previewEdited = false;
+        previewAIPromise = null;
+        previewAIReady = true;
+        var fullDeferred = {};
+        previewFullDone = false;
+        previewFullPromise = new Promise(function(r) { fullDeferred.resolve = r; });
+
+        // 1) 秒开：用列表里已有的数据 + 模板文案直接出页面（不发请求）
+        var quick = getProductForPreview(productId) || { id: productId, name: '', images: [] };
+        var cachedAI = null;
+        try { cachedAI = __productContentCache[String(productId)] || null; } catch (e) {}
+        var st = buildPreviewState(quick, cachedAI);
+        fillPreviewForm(quick, st);
+        document.getElementById('previewSEOModal').classList.add('show');
+        switchPreviewTab('preview');
+        showPreviewState(st);
+
+        // 2) 后台补全完整产品数据（单条接口，约 2KB，不挡预览）
+        var full = null;
         try {
-            // 只取这一个产品（约 2KB），不再下载整个 products.json
-            var product = await fetchFullProduct(productId);
-
-            // 2) 检测品类 + AI 产品专属文案 + 3 Schema
-            var aiKey = getAIKeySilent() || getAIKey();
-            var aiContent = aiKey ? await generateProductContentAI(product, aiKey) : null;
-            var catKey = detectCategory(product.name || product.title || '');
-            var baseContent = CATEGORY_CONTENT[catKey] || CATEGORY_CONTENT['general'];
-            var catContent = mergeProductContentAI(baseContent, aiContent);
-            // 文件名优先复用该产品已有的 SEO 文件名（与采集端保持一致，避免生成两套重复文件）
-            var existingSeo = product.seo_url || '';
-            var fileName = existingSeo ? String(existingSeo).split('/').pop() : '';
-            if (!fileName || fileName.indexOf('.html') === -1) {
-                fileName = generateSlug(product.name || product.title, productId) + '.html';
+            full = await fetchFullProduct(productId);
+        } catch (e) {
+            fullDeferred.resolve();
+            if (token === previewOpenToken) {
+                previewFullDone = true;
+                console.error('[v2.7.0] preview 补全失败:', e);
+                showToast('完整数据加载失败，已用列表数据显示: ' + e.message, true);
             }
-            var filePath = 'products/' + fileName;
-            var url = 'https://carvalautopart.com/' + filePath;
-            var productSchema = buildProductSchema(product, url, catContent);
-            var howtoSchema = buildHowToSchema(product, catContent);
-            var faqSchema = buildFAQSchema(product, catContent, aiContent && aiContent.faq);
-
-            // 3) 生成 HTML
-            var html = buildSEOHtml(product, catContent, productSchema, howtoSchema, faqSchema);
-
-            // 4) 保存到 modal 状态
-            previewSEOState = {
-                productId: productId,
-                product: product,
-                catKey: catKey,
-                catContent: catContent,
-                aiContent: aiContent,
-                html: html,
-                filePath: filePath,
-                url: url
-            };
-
-            // 5) 填充可编辑字段
-            document.getElementById('previewSEOTitle').textContent = '预览 / 编辑 - ' + (product.name || product.title || productId).slice(0, 60);
-            document.getElementById('edit_seo_title').value = product.title || product.name || '';
-            document.getElementById('edit_seo_description').value = product.seo_description || product.description || '';
-            document.getElementById('edit_seo_keywords').value = product.seo_keywords || '';
-            // H2 副标题: 优先用产品自带 h2, 否则 AI 智能生成 SEO 关键词
-            document.getElementById('edit_h2').value = product.h2 || (catContent && catContent.h2) || generateAIH2(product, catContent);
-            document.getElementById('edit_price').value = product.price || '';
-            document.getElementById('edit_description').value = (catContent && catContent.description) || product.description || '';
-
-            // 6) 显示 modal + iframe
-            document.getElementById('previewSEOModal').classList.add('show');
-            switchPreviewTab('preview');
-            var frame = document.getElementById('previewSEOFrame');
-            frame.srcdoc = html;
-        } catch(e) {
-            console.error('[v2.3.0] previewAndEditPendingSEOPage error:', e);
-            showToast('预览失败: ' + e.message, true);
+            return;
         }
+        if (token !== previewOpenToken || !previewSEOState) { fullDeferred.resolve(); return; }
+
+        if (!previewEdited) {
+            var st2 = buildPreviewState(full, __productContentCache[String(productId)] || null);
+            fillPreviewForm(full, st2);
+            showPreviewState(st2);
+        } else {
+            previewSEOState.product = Object.assign({}, full, previewSEOState.product || {});
+        }
+        fullDeferred.resolve();
+        previewFullDone = true;
+
+        // 3) 后台 AI 文案：有缓存是瞬时的，首次约 5-10 秒，回来再更新页面
+        previewAIReady = false;
+        previewAIPromise = generateProductContentAI(full, getAIKeySilent()).then(function(ai) {
+            if (token !== previewOpenToken || !previewSEOState) return;
+            if (!ai) return;
+            if (previewEdited) { previewSEOState.aiContent = ai; return; }
+            var st3 = buildPreviewState(full, ai);
+            fillPreviewForm(full, st3);
+            showPreviewState(st3);
+            showToast('✅ AI 文案已更新');
+        }).catch(function(e) {
+            console.warn('[AI preview] 生成失败，先用模板文案:', e && e.message);
+        }).then(function() {
+            if (token === previewOpenToken) previewAIReady = true;
+        });
     }
 
     function closePreviewSEOModal() {
         document.getElementById('previewSEOModal').classList.remove('show');
         previewSEOState = null;
+        previewOpenToken++; // 关闭后，后台的 AI / 数据回调不再覆盖界面
     }
 
     // 手机端：切换「预览 / 编辑」标签（桌面端两个都显示）
@@ -5320,22 +5509,47 @@ var CATEGORY_CONTENT = {
 
     function confirmPublishFromPreview() {
         if (!previewSEOState) { showToast('请先预览', true); return; }
+        if (previewPublishing) { showToast('正在加入队列…', true); return; }
         if (!initGitHubTokens()) { showToast('需要配置 GitHub PAT', true); return; }
-        updatePreviewFrame(); // 读取编辑框内容（含价格）
-        var item = {
-            key: 'q' + Date.now() + '_' + Math.floor(Math.random() * 1000),
-            productId: previewSEOState.productId,
-            product: previewSEOState.product,
-            html: previewSEOState.html,
-            filePath: previewSEOState.filePath,
-            url: previewSEOState.url,
-            status: 'pending', retries: 0, error: null, ruUrl: null
-        };
-        publishQueue.push(item);
-        closePreviewSEOModal();
-        showToast('已加入上传队列，可继续审核下一个 ✅');
-        renderQueueUI();
-        processPublishQueue();
+
+        var aiPending = !!(previewAIPromise && !previewAIReady);
+        var fullPending = !previewFullDone;
+        if (!aiPending && !fullPending) { doEnqueuePreview(); return; }
+
+        showToast(aiPending ? 'AI 文案还在生成，完成后自动加入队列…' : '正在准备完整内容…');
+        var waitAll = Promise.resolve().then(function() {
+            var p = fullPending ? previewFullPromise : Promise.resolve();
+            return p.then(function() {
+                return previewAIPromise ? previewAIPromise : null;
+            });
+        });
+        var aiTimeout = new Promise(function(r) { setTimeout(r, 15000); });
+        Promise.race([waitAll, aiTimeout]).then(function() { doEnqueuePreview(); }, function() { doEnqueuePreview(); });
+    }
+
+    function doEnqueuePreview() {
+        if (!previewSEOState) return;
+        if (previewPublishing) return;
+        previewPublishing = true;
+        try {
+            updatePreviewFrame(); // 读取编辑框内容（含价格）
+            var item = {
+                key: 'q' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+                productId: previewSEOState.productId,
+                product: previewSEOState.product,
+                html: previewSEOState.html,
+                filePath: previewSEOState.filePath,
+                url: previewSEOState.url,
+                status: 'pending', retries: 0, error: null, ruUrl: null
+            };
+            publishQueue.push(item);
+            closePreviewSEOModal();
+            showToast('已加入上传队列，可继续审核下一个 ✅');
+            renderQueueUI();
+            processPublishQueue();
+        } finally {
+            setTimeout(function() { previewPublishing = false; }, 800);
+        }
     }
 
     async function uploadEnglishPage(item) {
@@ -5587,84 +5801,6 @@ var CATEGORY_CONTENT = {
         document.getElementById('viewPublishedFrame').src = '';
     }
 
-    // ===== Cloudflare Access 登录态检测 =====
-    // /api/* 被 Cloudflare Access 保护。登录态一过期，请求会被 302 到登录页，
-    // 页面拿到的是 HTML 而不是 JSON，于是保存 / 发布 / 删除 / AI / GitHub 全部
-    // 静默失败（控制台只报 Failed to fetch）。这里主动探测并给出登录入口。
-    async function checkAccessSession() {
-        try {
-            var r = await fetch('/api/health?t=' + Date.now(), { redirect: 'manual', cache: 'no-store' });
-            if (r.type === 'opaqueredirect' || r.status === 401) return false;
-            var ct = r.headers.get('Content-Type') || '';
-            if (ct.indexOf('json') === -1) return false;   // 返回的是登录页 HTML
-            var j = await r.json();
-            return !!(j && j.ok);
-        } catch (e) { return false; }
-    }
-    function hideAccessLock() {
-        var d = document.getElementById('accessLock');
-        if (d && d.parentNode) d.parentNode.removeChild(d);
-        if (window.__accessPoll) { clearInterval(window.__accessPoll); window.__accessPoll = null; }
-    }
-    function showAccessLock() {
-        if (document.getElementById('accessLock')) return;
-        var d = document.createElement('div');
-        d.id = 'accessLock';
-        d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(8,12,18,.95);display:flex;align-items:center;justify-content:center;color:#fff;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif';
-        d.innerHTML = '<div style="max-width:470px;padding:34px;text-align:center">' +
-            '<div style="font-size:46px">\u{1F510}</div>' +
-            '<h2 style="margin:10px 0 6px;font-size:20px">需要登录 Cloudflare Access</h2>' +
-            '<p style="opacity:.82;line-height:1.8;font-size:14px;margin:0">后台接口（保存 / 发布 / 删除 / AI / GitHub）受 Cloudflare Access 保护。<br>' +
-            '登录态过期后这些操作会全部失败，但页面看起来一切正常。</p>' +
-            '<div style="margin-top:22px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">' +
-            '<button id="accessLoginBtn" style="padding:12px 26px;border:0;border-radius:8px;background:#D62B2B;color:#fff;font-size:15px;cursor:pointer">去登录（打开新标签）</button>' +
-            '<button id="accessLaterBtn" style="padding:12px 20px;border:1px solid rgba(255,255,255,.3);border-radius:8px;background:transparent;color:#fff;font-size:15px;cursor:pointer">先进后台看看</button>' +
-            '</div>' +
-            '<p style="margin-top:16px;font-size:12px;opacity:.55">登录只需一次邮箱验证码；完成后本页会自动恢复，无需手动刷新。</p>' +
-            '<p style="margin-top:4px;font-size:12px;opacity:.4">（登录页打不开就直接访问 https://carvalautopart.com/api/health）</p>' +
-            '</div>';
-        document.body.appendChild(d);
-        document.getElementById('accessLoginBtn').addEventListener('click', function() {
-            try { window.open('/api/health', '_blank'); } catch (e) { location.href = '/api/health'; }
-            if (!window.__accessPoll) {
-                window.__accessPoll = setInterval(function() {
-                    checkAccessSession().then(function(ok) { if (ok) hideAccessLock(); });
-                }, 4000);
-            }
-        });
-        document.getElementById('accessLaterBtn').addEventListener('click', hideAccessLock);
-    }
-    // 任何 /api/* 请求失败（典型表现：Access 登录态过期 → 302 到登录页 → 浏览器按
-    // CORS 拦截 → "Failed to fetch"）时立刻复核登录态，确认未登录就弹出登录浮层，
-    // 不让保存 / 发布 / 删除 / AI 再次静默失败。
-    (function() {
-        if (window.__accessFetchHooked) return;
-        window.__accessFetchHooked = true;
-        var origFetch = window.fetch;
-        window.fetch = function(input, init) {
-            var url = '';
-            try { url = typeof input === 'string' ? input : ((input && input.url) || ''); } catch (e) {}
-            var p = origFetch.apply(this, arguments);
-            if (!/\/api\//.test(url) || /\/api\/health/.test(url)) return p;
-            return p.catch(function(err) {
-                var msg = (err && err.message) || '';
-                if (/Failed to fetch|NetworkError|Load failed|Network request failed|fetch failed/i.test(msg)) {
-                    checkAccessSession().then(function(ok) { if (!ok) showAccessLock(); });
-                }
-                throw err;
-            });
-        };
-    })();
-    (function() {
-        function bootAccessCheck() {
-            checkAccessSession().then(function(ok) {
-                if (ok) { console.log('[Access] Cloudflare Access 登录态正常'); }
-                else { console.warn('[Access] Cloudflare Access 未登录：保存/发布/删除/AI 都会失败'); showAccessLock(); }
-            });
-        }
-        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootAccessCheck);
-        else bootAccessCheck();
-    })();
 </script>
 </body>
 </html>
