@@ -353,108 +353,83 @@
 </head>
 <body>
 <script>
-    // ===== 后台密钥（不再依赖 Cloudflare Access 登录）=====
-    // 以前后台调 /api/*，那些接口在 Cloudflare Access 后面，登录态一过期，
-    // 保存 / 发布 / 删除 / AI 全部 "Failed to fetch"。
-    // 现在自动改走 /plugin-api/*，只校验 x-plugin-key（就是采集插件的 PLUGIN_KEY）。
-    // 密钥只存在本机浏览器 localStorage，不写进任何公开文件。
+    // ===== 后台密码登录（替代 PLUGIN_KEY / Cloudflare Access）=====
     (function() {
-        var KEY_STORE = 'carval_plugin_key';
-        function getKey() { try { return localStorage.getItem(KEY_STORE) || ''; } catch (e) { return ''; } }
-        function setKey(k) { try { localStorage.setItem(KEY_STORE, k); } catch (e) {} }
-
+        var API_BASE = '/plugin-api';
         var origFetch = window.fetch;
-        // /api/xxx（相对路径或绝对地址）→ /plugin-api/xxx + x-plugin-key
+
+        function isApiUrl(url) {
+            return url.indexOf('https://carvalautopart.com/api/') === 0 || url.indexOf('/api/') === 0;
+        }
+        function toPlugin(url) {
+            return url.replace('https://carvalautopart.com/api/', API_BASE + '/')
+                      .replace('/api/', API_BASE + '/');
+        }
+
         window.fetch = function(input, init) {
             var url = (typeof input === 'string') ? input : ((input && input.url) || '');
-            var isApi = /^https?:\/\/carvalautopart\.com\/api\//.test(url) || /^\/api\//.test(url);
-            if (!isApi) return origFetch.apply(this, arguments);
-            // 密钥是可选的：没设置时保持原行为（/api + Cloudflare 登录）
-            var __k = getKey();
-            if (!__k) return origFetch.apply(this, arguments);
-            var newUrl = url.replace(/^https?:\/\/carvalautopart\.com\/api\//, '/plugin-api/')
-                            .replace(/^\/api\//, '/plugin-api/');
+            if (!isApiUrl(url)) return origFetch.apply(this, arguments);
             var opts = Object.assign({}, init || {});
-            var headers = new Headers(opts.headers || {});
-            var k = getKey();
-            if (k) headers.set('x-plugin-key', k);
-            opts.headers = headers;
-            return origFetch.call(this, newUrl, opts).then(function(resp) {
-                if (resp.status === 401) showKeyModal('密钥无效或未填写');
+            opts.credentials = 'include';
+            return origFetch.call(this, toPlugin(url), opts).then(function(resp) {
+                if (resp.status === 401 && url.indexOf('/plugin-api/login') === -1 && url.indexOf('/plugin-api/logout') === -1) {
+                    showLogin('登录已过期，请重新输入密码');
+                }
                 return resp;
             });
         };
 
-        function testKey(k) {
-            return origFetch.call(window, '/plugin-api/health?t=' + Date.now(), {
-                headers: { 'x-plugin-key': k }, cache: 'no-store'
-            });
-        }
-
-        function showKeyModal(reason) {
-            if (document.getElementById('keyModal')) return;
+        function showLogin(reason) {
+            if (document.getElementById('loginModal')) return;
             var d = document.createElement('div');
-            d.id = 'keyModal';
-            d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(8,12,18,.95);display:flex;align-items:center;justify-content:center;color:#fff;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif';
-            d.innerHTML = '<div style="max-width:520px;padding:34px;text-align:center">' +
-                '<div style="font-size:44px">\uD83D\uDD11</div>' +
-                '<h2 style="margin:10px 0 6px;font-size:20px">设置后台密钥（可选，设置一次后免登录）</h2>' +
-                '<p style="opacity:.85;line-height:1.8;font-size:14px;margin:0">' +
-                  '把采集插件里的 <b>PLUGIN_KEY</b> 复制到这里。<br>' +
-                  '位置：chrome://extensions → 采集插件 → 详细信息 → <b>扩展程序选项</b> → PLUGIN_KEY。<br>' +
-                  '<span style="opacity:.7">设置一次本机记住，以后发布 / 保存 / 删除 / AI 都不用再登录 Cloudflare。</span>' +
-                '</p>' +
-                (reason ? '<p style="opacity:.85;font-size:13px;margin:10px 0 0;color:#ffb4b4">' + reason + '</p>' : '') +
-                '<input id="keyInput" type="password" placeholder="粘贴 PLUGIN_KEY" autocomplete="off" style="margin-top:18px;width:100%;box-sizing:border-box;padding:12px 14px;border-radius:8px;border:1px solid rgba(255,255,255,.25);background:#111a24;color:#fff;font-size:15px">' +
-                '<div style="margin-top:14px;display:flex;gap:10px;justify-content:center">' +
-                '<button id="keySave" style="padding:12px 26px;border:0;border-radius:8px;background:#D62B2B;color:#fff;font-size:15px;cursor:pointer">保存并验证</button>' +
-                '<button id="keyLater" style="padding:12px 20px;border:1px solid rgba(255,255,255,.3);border-radius:8px;background:transparent;color:#fff;font-size:15px;cursor:pointer">稍后</button>' +
-                '</div>' +
-                '<p id="keyMsg" style="margin-top:14px;font-size:13px;min-height:18px"></p>' +
+            d.id = 'loginModal';
+            d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(8,12,18,.96);display:flex;align-items:center;justify-content:center;color:#fff;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif';
+            d.innerHTML = '<div style="max-width:420px;padding:34px;text-align:center">' +
+                '<div style="font-size:42px">\uD83D\uDD10</div>' +
+                '<h2 style="margin:10px 0 6px;font-size:20px">Carval 后台登录</h2>' +
+                '<p style="opacity:.8;line-height:1.7;font-size:13px;margin:0 0 16px">输入后台密码，登录状态保留 30 天。无需邮件验证码。</p>' +
+                (reason ? '<p style="color:#ffb4b4;font-size:13px;margin:0 0 10px">' + reason + '</p>' : '') +
+                '<input id="loginPw" type="password" placeholder="后台密码" autocomplete="current-password" style="width:100%;box-sizing:border-box;padding:12px 14px;border-radius:8px;border:1px solid rgba(255,255,255,.25);background:#111a24;color:#fff;font-size:15px">' +
+                '<div style="margin-top:14px"><button id="loginBtn" style="width:100%;padding:12px;border:0;border-radius:8px;background:#D62B2B;color:#fff;font-size:15px;font-weight:700;cursor:pointer">登录</button></div>' +
+                '<p id="loginMsg" style="margin-top:12px;font-size:13px;min-height:18px;color:#ffb4b4"></p>' +
                 '</div>';
             document.body.appendChild(d);
-            var input = document.getElementById('keyInput');
-            var msg = document.getElementById('keyMsg');
-            if (getKey()) input.value = getKey();
-            function save() {
-                var k = (input.value || '').trim();
-                if (!k) { msg.style.color = '#ffb4b4'; msg.textContent = '请先粘贴 PLUGIN_KEY'; return; }
-                msg.style.color = '#fff'; msg.textContent = '正在验证…';
-                testKey(k).then(function(r) {
-                    if (r.ok) {
-                        setKey(k);
-                        msg.style.color = '#7CFC98'; msg.textContent = '✅ 验证通过，正在刷新…';
-                        setTimeout(function() { location.reload(); }, 600);
-                    } else {
-                        msg.style.color = '#ffb4b4';
-                        msg.textContent = '❌ 密钥不对（HTTP ' + r.status + '），请核对后重试';
-                    }
-                }).catch(function(e) {
-                    msg.style.color = '#ffb4b4';
-                    msg.textContent = '❌ 网络错误：' + e.message;
-                });
+            var pw = document.getElementById('loginPw');
+            var msg = document.getElementById('loginMsg');
+            pw.focus();
+            function submit() {
+                var v = pw.value;
+                if (!v) { msg.textContent = '请输入密码'; return; }
+                msg.style.color = '#fff'; msg.textContent = '登录中…';
+                origFetch.call(window, API_BASE + '/login', {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ password: v })
+                }).then(function(r) { return r.json().then(function(j) { return { r: r, j: j }; }); })
+                  .then(function(x) {
+                      if (x.r.ok && x.j.ok) { d.remove(); console.log('[Login] 登录成功'); location.reload(); }
+                      else {
+                          if (x.j && x.j.error === 'wrong_password') msg.textContent = '密码错误，还可试 ' + (x.j.tries_left || 0) + ' 次';
+                          else if (x.j && x.j.error === 'too_many_attempts') msg.textContent = '尝试过多，请 5 分钟后再试';
+                          else msg.textContent = '登录失败: ' + ((x.j && x.j.error) || x.r.status);
+                      }
+                  }).catch(function(e) { msg.textContent = '网络错误: ' + e.message; });
             }
-            document.getElementById('keySave').addEventListener('click', save);
-            input.addEventListener('keydown', function(e) { if (e.key === 'Enter') save(); });
-            document.getElementById('keyLater').addEventListener('click', function() { d.remove(); });
-            setTimeout(function() { try { input.focus(); } catch (e) {} }, 50);
+            document.getElementById('loginBtn').addEventListener('click', submit);
+            pw.addEventListener('keydown', function(e) { if (e.key === 'Enter') submit(); });
         }
 
-        // 页面加载自检：没有密钥 / 密钥失效 → 直接弹框
         function boot() {
-            var wantSetup = /setup[-_]?key/i.test(location.hash || '');
-            if (!getKey()) {
-                if (wantSetup) showKeyModal('未设置密钥（可选）');
-                else console.log('[Key] 未设置插件密钥：后台继续走 Cloudflare Access 登录；如需免登录，打开 admin.html#setup-key');
-                return;
-            }
-            testKey(getKey()).then(function(r) {
-                if (r.ok) { console.log('[Key] 后台密钥正常，接口走 /plugin-api'); }
-                else { showKeyModal('密钥已失效（HTTP ' + r.status + '）'); }
-            }).catch(function(e) { console.warn('[Key] 自检网络错误:', e.message); });
+            if (/setup[-_]?key/i.test(location.hash || '')) { showLogin(''); return; }
+            origFetch.call(window, API_BASE + '/health?t=' + Date.now(), { credentials: 'include', cache: 'no-store' })
+              .then(function(r) {
+                  if (r.status === 401) showLogin('请输入后台密码');
+                  else console.log('[Login] 已登录（Cookie 有效）');
+              }).catch(function() {});
         }
         window.addEventListener('hashchange', function() {
-            if (/setup[-_]?key/i.test(location.hash || '')) showKeyModal('未设置密钥（可选）');
+            if (/setup[-_]?key/i.test(location.hash || '')) showLogin('');
         });
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
         else boot();
