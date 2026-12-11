@@ -1,6 +1,44 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+<script>
+(function(){
+  var API_BASE='/plugin-api';
+  var of=window.fetch;
+  window.fetch=function(input,init){
+    var url=(typeof input==='string')?input:((input&&input.url)||'');
+    var isApi=/^https?:\/\/carvalautopart\.com\/(api|plugin-api)\//.test(url)||/^\/(api|plugin-api)\//.test(url);
+    if(!isApi) return of.apply(this,arguments);
+    var u=url.replace(/^https?:\/\/carvalautopart\.com\/api\//,'https://carvalautopart.com/plugin-api/').replace(/^\/api\//,'/plugin-api/');
+    var o=Object.assign({},init||{}); o.credentials='include';
+    return of.call(this,u,o).then(function(r){
+      if(r.status===401 && !/\/plugin-api\/login/.test(u)) showLogin();
+      return r;
+    });
+  };
+  function showLogin(){
+    if(document.getElementById('plgLogin'))return;
+    var d=document.createElement('div'); d.id='plgLogin';
+    d.style.cssText='position:fixed;inset:0;z-index:999999;background:rgba(8,12,18,.96);display:flex;align-items:center;justify-content:center;color:#fff;font-family:sans-serif';
+    d.innerHTML='<div style="max-width:380px;padding:30px;text-align:center"><h2 style="margin:0 0 14px">后台登录</h2><input id="plgPw" type="password" placeholder="密码" style="width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1px solid #444;background:#111a24;color:#fff;font-size:15px"><button id="plgBtn" style="margin-top:12px;width:100%;padding:12px;border:0;border-radius:8px;background:#D62B2B;color:#fff;font-size:15px;cursor:pointer">登录</button><p id="plgMsg" style="color:#ffb4b4;font-size:13px;min-height:18px"></p></div>';
+    document.body.appendChild(d);
+    var pw=document.getElementById('plgPw'),msg=document.getElementById('plgMsg');
+    pw.focus();
+    function go(){
+      msg.textContent='登录中…';
+      of.call(window,API_BASE+'/login',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pw.value})})
+        .then(function(r){return r.json().then(function(j){return {r:r,j:j}})})
+        .then(function(x){ if(x.r.ok&&x.j.ok){d.remove();location.reload();} else msg.textContent=x.j&&x.j.error==='wrong_password'?('密码错误，剩 '+(x.j.tries_left||0)+' 次'):'登录失败'; })
+        .catch(function(e){msg.textContent='网络错误';});
+    }
+    document.getElementById('plgBtn').onclick=go;
+    pw.addEventListener('keydown',function(e){if(e.key==='Enter')go();});
+  }
+  window.addEventListener('DOMContentLoaded',function(){
+    of.call(window,API_BASE+'/health?t='+Date.now(),{credentials:'include',cache:'no-store'}).then(function(r){ if(r.status===401) showLogin(); }).catch(function(){});
+  });
+})();
+</script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>编辑商品 - Carval Auto</title>
@@ -256,8 +294,8 @@
     // Worker 模式：Key 在 Cloudflare Worker，浏览器不存
     window.__USE_WORKER = true;
     var OSS_CONFIG = {
-        endpoint: 'https://carvalautopart.com/api/oss',
-        productsUrl: 'https://carvalautopart.com/api/oss/products.json',
+        endpoint: 'https://carvalautopart.com/plugin-api/oss',
+        productsUrl: 'https://carvalautopart.com/plugin-api/oss/products.json',
         accessKeyId: 'worker',
         accessKeySecret: 'worker'
     };
@@ -281,7 +319,7 @@
     // Fast path: Worker returns only this product. Falls back to full products.json.
     async function fetchProductById(id) {
         try {
-            var fr = await fetch('https://carvalautopart.com/api/product?id=' + encodeURIComponent(id) + '&t=' + Date.now());
+            var fr = await fetch('https://carvalautopart.com/plugin-api/product?id=' + encodeURIComponent(id) + '&t=' + Date.now());
             if (fr.ok) {
                 var fj = await fr.json();
                 if (fj && fj.ok && fj.product) return { product: fj.product, all: null };
@@ -481,7 +519,7 @@
         var key = ossKeyFromUrl(url);
         var done = false;
         try {
-            var pr = await fetch('https://carvalautopart.com/api/product/patch', {
+            var pr = await fetch('https://carvalautopart.com/plugin-api/product/patch', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ id: String(editingProductId), videos: list, deleteKeys: key ? [key] : [], source: 'edit_delete_video' })
@@ -547,7 +585,7 @@
         }
         var fileName = String(p.seo_url || '').split('?')[0].split('/').pop();
         if (!fileName || fileName.indexOf('.html') === -1) return;
-        var api = 'https://carvalautopart.com/api/github/repos/carvalauto/carvalauto.github.io/contents/products/' + fileName;
+        var api = 'https://carvalautopart.com/plugin-api/github/repos/carvalauto/carvalauto.github.io/contents/products/' + fileName;
         var headers = { 'Authorization': 'token ' + token, 'Accept': 'application/vnd.github+json', 'User-Agent': 'carval-edit' };
         var g = await fetch(api + '?t=' + Date.now(), { headers: headers });
         if (!g.ok) return;
@@ -610,7 +648,7 @@
             if (title) { patchSet.name = title; patchSet.title = title; }
             var patched = false;
             try {
-                var patchResp = await fetch('https://carvalautopart.com/api/product/patch', {
+                var patchResp = await fetch('https://carvalautopart.com/plugin-api/product/patch', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ id: String(editingProductId), set: patchSet, source: 'edit_save' })
@@ -778,7 +816,7 @@
     // 静默失败（控制台只报 Failed to fetch）。这里主动探测并给出登录入口。
     async function checkAccessSession() {
         try {
-            var r = await fetch('/api/health?t=' + Date.now(), { redirect: 'manual', cache: 'no-store' });
+            var r = await fetch('/plugin-api/health?t=' + Date.now(), { redirect: 'manual', cache: 'no-store' });
             if (r.type === 'opaqueredirect' || r.status === 401) return false;
             var ct = r.headers.get('Content-Type') || '';
             if (ct.indexOf('json') === -1) return false;   // 返回的是登录页 HTML
@@ -806,11 +844,11 @@
             '<button id="accessLaterBtn" style="padding:12px 20px;border:1px solid rgba(255,255,255,.3);border-radius:8px;background:transparent;color:#fff;font-size:15px;cursor:pointer">先进后台看看</button>' +
             '</div>' +
             '<p style="margin-top:16px;font-size:12px;opacity:.55">登录只需一次邮箱验证码；完成后本页会自动恢复，无需手动刷新。</p>' +
-            '<p style="margin-top:4px;font-size:12px;opacity:.4">（登录页打不开就直接访问 https://carvalautopart.com/api/health）</p>' +
+            '<p style="margin-top:4px;font-size:12px;opacity:.4">（登录页打不开就直接访问 https://carvalautopart.com/plugin-api/health）</p>' +
             '</div>';
         document.body.appendChild(d);
         document.getElementById('accessLoginBtn').addEventListener('click', function() {
-            try { window.open('/api/health', '_blank'); } catch (e) { location.href = '/api/health'; }
+            try { window.open('/plugin-api/health', '_blank'); } catch (e) { location.href = '/plugin-api/health'; }
             if (!window.__accessPoll) {
                 window.__accessPoll = setInterval(function() {
                     checkAccessSession().then(function(ok) { if (ok) hideAccessLock(); });
