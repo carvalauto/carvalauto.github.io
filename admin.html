@@ -1847,6 +1847,11 @@
                 throw new Error('未找到该商品');
             }
             
+            // 算出被删的图 (old images -> new images) —— 必须在覆盖前取旧值
+            var oldProduct = allProducts[index] || {};
+            var oldImages = (oldProduct.image || oldProduct.images || '').toString().split(',').map(function(s){return s.trim();}).filter(Boolean);
+            var removedImages = oldImages.filter(function(u) { return images.indexOf(u) === -1; });
+
             // 更新本地产品信息（不修改分类，保持原始采集的分类）
             if (title) { 
                 allProducts[index].name = title; 
@@ -1856,11 +1861,6 @@
             allProducts[index].oemCode = oem;
             allProducts[index].image = imageStr;
             allProducts[index].images = images;
-            
-            // 算出被删的图 (old images -> new images)
-            var oldProduct = allProducts[index] || {};
-            var oldImages = (oldProduct.image || oldProduct.images || '').toString().split(',').map(function(s){return s.trim();}).filter(Boolean);
-            var removedImages = oldImages.filter(function(u) { return images.indexOf(u) === -1; });
             console.log('[Admin Edit] 旧图数:', oldImages.length, '新图数:', images.length, '被删图数:', removedImages.length);
             
             // 单条更新（不再上传整个 products.json）
