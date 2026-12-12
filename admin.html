@@ -1858,7 +1858,8 @@
             allProducts[index].images = images;
             
             // 算出被删的图 (old images -> new images)
-            var oldImages = (product.image || '').toString().split(',').map(function(s){return s.trim();}).filter(Boolean);
+            var oldProduct = allProducts[index] || {};
+            var oldImages = (oldProduct.image || oldProduct.images || '').toString().split(',').map(function(s){return s.trim();}).filter(Boolean);
             var removedImages = oldImages.filter(function(u) { return images.indexOf(u) === -1; });
             console.log('[Admin Edit] 旧图数:', oldImages.length, '新图数:', images.length, '被删图数:', removedImages.length);
             
@@ -2038,7 +2039,12 @@
                 uploadIndexArray(idxAfterDelete, targetId);
                 renderProducts();
                 broadcastDataChange('delete', targetId);
-                showSuccessModal('删除成功！', '商品已从网站移除');
+                // 同步移除待审核/筛选列表里的残留，避免“删了还显示”
+            allPendingProducts = (allPendingProducts || []).filter(function(x){ return String(x.id) !== String(targetId); });
+            filteredPendingProducts = (filteredPendingProducts || []).filter(function(x){ return String(x.id) !== String(targetId); });
+            try { if (typeof renderPendingProducts === 'function') renderPendingProducts(); } catch(_e){}
+            try { if (typeof updatePendingStats === 'function') updatePendingStats(allProducts); } catch(_e){}
+            showSuccessModal('删除成功！', '商品已从网站移除');
             } catch (e) {
                 showToast('删除失败: ' + e.message, true);
                 return;
