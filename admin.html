@@ -469,6 +469,7 @@
         </div>
         <div class="filter-bar">
             <input type="text" class="search-input" id="productSearch" placeholder="搜索商品名称、OEM..." oninput="searchProducts()">
+            <button class="btn btn-primary" id="refreshProductsBtn" onclick="refreshProducts()"><i class="fas fa-sync"></i> 刷新产品</button>
             <select class="filter-select" id="categoryFilter" onchange="filterByCategory(this.value)">
                 <option value="all">全部分类</option>
                 <option value="japanese">日系</option>
@@ -492,7 +493,7 @@
         </div>
         <div class="filter-bar">
             <input type="text" class="search-input" id="pendingSearch" placeholder="搜索待审核商品..." oninput="filterPendingProducts()">
-            <button class="btn btn-primary" onclick="loadPendingProducts()"><i class="fas fa-sync"></i> 刷新列表</button>
+            <button class="btn btn-primary" id="refreshPendingBtn" onclick="loadPendingProducts(true)"><i class="fas fa-sync"></i> 刷新列表</button>
         </div>
         <div class="product-grid" id="pendingList"><div class="loading"><i class="fas fa-spinner"></i><p>加载中...</p></div></div>
     </div>
@@ -1085,9 +1086,10 @@
       try { localStorage.setItem('cached_products', JSON.stringify({ data: idx, version: version || '', sha: Date.now(), full: false })); } catch (e) {}
     }
     var __indexPromise = null;
-    async function loadProductsIndexOrFull() {
-      if (__indexPromise) return __indexPromise;
-      __indexPromise = (async function() {
+    async function loadProductsIndexOrFull(opts) {
+      var force = opts && opts.force;
+      if (!force && __indexPromise) return __indexPromise;
+      var p = (async function() {
         var cached = null;
         try { cached = JSON.parse(localStorage.getItem('cached_products') || 'null'); } catch (e) {}
         var ver = null;
@@ -1096,11 +1098,11 @@
           if (vr.ok) ver = await vr.json();
         } catch (e) {}
         var v = ver && (ver.version || ver.timestamp) ? String(ver.version || ver.timestamp) : '';
-        if (cached && Array.isArray(cached.data) && cached.data.length && v && String(cached.version || '') === v) {
+        if (!force && cached && Array.isArray(cached.data) && cached.data.length && v && String(cached.version || '') === v) {
           return { list: cached.data, source: 'cache' };
         }
         try {
-          var ir = await fetch('/api/products-index?t=' + Date.now());
+          var ir = await fetch('/api/products-index?t=' + Date.now(), { cache: 'no-store' });
           if (ir.ok) {
             var idx = await ir.json();
             if (Array.isArray(idx) && idx.length) {
@@ -1115,7 +1117,8 @@
         uploadIndexArray(idx2);
         return { list: idx2, source: 'full+rebuild' };
       })();
-      try { return await __indexPromise; } catch (e) { __indexPromise = null; throw e; }
+      __indexPromise = p;
+      try { return await p; } catch (e) { __indexPromise = null; throw e; }
     }
     async function workerDelete(key) {
       var r = await fetch('/api/oss/' + key, { method: 'DELETE' });
@@ -4130,13 +4133,50 @@ var CATEGORY_CONTENT = {
     var allPendingProducts = [];
     var filteredPendingProducts = [];
 
-    async function loadPendingProducts() {
+    async function refreshProducts() {
+        var btn = document.getElementById('refreshProductsBtn');
+        var c = document.getElementById('productList');
+        try {
+            if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> 刷新中...'; }
+            if (c) c.innerHTML = '<div class="loading"><i class="fas fa-spinner"></i><p>正在刷新产品...</p></div>';
+            window.__productsLoaded = false;
+            __indexPromise = null;
+            try { localStorage.removeItem('cached_products'); } catch (e) {}
+            var res = await loadProductsIndexOrFull({ force: true });
+            allProducts = res.list;
+            window.__productsLoaded = true;
+            renderProducts();
+            showToast('产品已刷新（' + (allProducts ? allProducts.length : 0) + ' 条）', false);
+        } catch (e) {
+            console.error('[Products] 刷新失败:', e);
+            showToast('刷新失败: ' + (e && e.message ? e.message : e), true);
+            if (c) c.innerHTML = '<div class="loading"><i class="fas fa-exclamation-circle" style="color:var(--accent);"></i><p>刷新失败: ' + ((e && e.message) || e) + '</p></div>';
+        } finally {
+            if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-sync"></i> 刷新产品'; }
+        }
+    }
+
+    async function loadPendingProducts(force) {
         var container = document.getElementById('pendingList');
+        var btn = document.getElementById('refreshPendingBtn');
         container.innerHTML = '<div class="loading"><i class="fas fa-spinner"></i><p>加载待审核商品...</p></div>';
         try {
+            if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> 刷新中...'; }
             var res;
-            if (window.__productsLoaded && allProducts && allProducts.length) res = { list: allProducts };
-            else { res = await loadProductsIndexOrFull(); allProducts = res.list; window.__productsLoaded = true; }
+            if (force) {
+                window.__productsLoaded = false;
+                __indexPromise = null;
+                try { localStorage.removeItem('cached_products'); } catch (e) {}
+                res = await loadProductsIndexOrFull({ force: true });
+                allProducts = res.list;
+                window.__productsLoaded = true;
+            } else if (window.__productsLoaded && allProducts && allProducts.length) {
+                res = { list: allProducts };
+            } else {
+                res = await loadProductsIndexOrFull();
+                allProducts = res.list;
+                window.__productsLoaded = true;
+            }
             var allProds = res.list;
             allPendingProducts = (allProds || []).filter(function(p) { return p.seo_status === 'pending'; });
             filteredPendingProducts = allPendingProducts.slice();
@@ -4153,6 +4193,8 @@ var CATEGORY_CONTENT = {
         } catch(e) {
             console.error('Load pending error:', e);
             container.innerHTML = '<div class="loading"><i class="fas fa-exclamation-circle" style="color:var(--accent);"></i><p>加载失败: ' + e.message + '</p></div>';
+        } finally {
+            if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-sync"></i> 刷新列表'; }
         }
     }
 
