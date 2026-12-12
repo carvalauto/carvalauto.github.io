@@ -646,6 +646,41 @@
             });
             var patchSet = { category: category, oem: oem, oemCode: oem, image: imageStr, images: images, fitmentTable: fitmentsFast };
             if (title) { patchSet.name = title; patchSet.title = title; }
+            // ===== 直传保存：浏览器 → 阿里云（约 1~2 秒）=====
+            try {
+                var __t0 = Date.now();
+                var __lr = await fetch('https://carvalauto-products.oss-cn-hangzhou.aliyuncs.com/products.json?t=' + Date.now(), { cache: 'no-store' });
+                if (!__lr.ok) throw new Error('读取数据失败 ' + __lr.status);
+                var __raw = await __lr.json();
+                var __list = Array.isArray(__raw) ? __raw : ((__raw && __raw.products) || []);
+                var __i = __list.findIndex(function (x) { return String(x.id) === String(editingProductId); });
+                if (__i === -1) throw new Error('未找到该商品');
+                var __p = __list[__i];
+                Object.keys(patchSet).forEach(function (k) { __p[k] = patchSet[k]; });
+                var __json = JSON.stringify(__list);
+                var __pr = await fetch('/plugin-api/presign', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'products.json', contentType: 'application/json' }) });
+                var __pj = await __pr.json();
+                if (!__pj || !__pj.ok || !__pj.url) throw new Error('获取上传地址失败');
+                var __put = await fetch(__pj.url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: __json });
+                if (!__put.ok) throw new Error('上传失败 ' + __put.status);
+                allProducts = __list;
+                try {
+                    var __vr = await fetch('/plugin-api/presign', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'version.json', contentType: 'application/json' }) });
+                    var __vj = await __vr.json();
+                    if (__vj && __vj.ok && __vj.url) {
+                        await fetch(__vj.url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: Date.now(), timestamp: new Date().toISOString(), source: 'edit_save' }, null, 2) });
+                    }
+                } catch (__ve) {}
+                showToast('保存成功！用时 ' + ((Date.now() - __t0) / 1000).toFixed(1) + ' 秒', false);
+                setTimeout(function () {
+                    var _pp = new URLSearchParams(window.location.search).get('page');
+                    window.location.href = 'admin.html' + (_pp ? '?page=' + _pp : '');
+                }, 800);
+                return;
+            } catch (__e) {
+                console.warn('直传保存失败，改用服务器通道:', __e && __e.message);
+            }
+            // ===== 服务器通道（兜底，较慢）=====
             var patched = false;
             try {
                 var patchResp = await fetch('https://carvalautopart.com/plugin-api/product/patch', {
