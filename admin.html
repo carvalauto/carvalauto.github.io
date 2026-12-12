@@ -530,6 +530,10 @@
         </div>
         <div id="loginSection" style="display:none;"></div>
         <div id="dashboardSection" style="display:none;">
+            <div id="gaAuthBar" style="display:none;margin:0 0 10px;padding:9px 12px;background:#3a2a10;border:1px solid #7a5a20;border-radius:6px;font-size:12px;color:#f0c674;align-items:center;gap:10px;flex-wrap:wrap;">
+                <span id="gaAuthMsg">Google 授权已过期或未授权，流量数据无法更新。</span>
+                <button class="btn btn-primary" style="padding:4px 12px;font-size:12px;" onclick="gaAuthorize()"><i class="fas fa-key"></i> 重新授权 Google</button>
+            </div>
             <div class="date-bar">
                 <span style="font-size:11px;color:var(--text-muted);">时间：</span>
                 <button class="date-btn active" id="date7" onclick="setDateRange('7daysAgo', 'date7')">7天</button>
@@ -4450,34 +4454,53 @@ var CATEGORY_CONTENT = {
         if (logoutBtn) {
             logoutBtn.onclick = function() {
                 localStorage.removeItem('ga_token');
-                document.getElementById('loginSection').style.display = 'block';
-                document.getElementById('dashboardSection').style.display = 'none';
+                var l = document.getElementById('loginSection'); if (l) l.style.display = 'none';
+                var d = document.getElementById('dashboardSection'); if (d) d.style.display = 'block';
+                showGaAuth('已退出 Google 授权，点击右侧按钮可重新授权');
             };
         }
     
     // ===== Google Analytics 集成 =====
+    function showGaAuth(msg) {
+        var bar = document.getElementById('gaAuthBar');
+        if (!bar) return;
+        if (msg) { var m = document.getElementById('gaAuthMsg'); if (m) m.textContent = msg; }
+        bar.style.display = 'flex';
+    }
+    function hideGaAuth() {
+        var bar = document.getElementById('gaAuthBar');
+        if (bar) bar.style.display = 'none';
+    }
+    function gaAuthorize() {
+        if (typeof google === 'undefined' || !google.accounts || !google.accounts.oauth2) {
+            alert('Google 登录组件加载中，请稍候…');
+            setTimeout(function () { location.reload(); }, 1200);
+            return;
+        }
+        var client = google.accounts.oauth2.initTokenClient({
+            client_id: GA_CLIENT_ID,
+            scope: 'https://www.googleapis.com/auth/analytics.readonly',
+            callback: function (tokenResponse) {
+                if (tokenResponse && tokenResponse.access_token) {
+                    localStorage.setItem('ga_token', tokenResponse.access_token);
+                    hideGaAuth();
+                    loadAnalyticsData();
+                } else {
+                    alert('授权未完成，请重试');
+                }
+            }
+        });
+        client.requestAccessToken();
+    }
     function initAnalytics() {
         var loginSection = document.getElementById('loginSection');
         var dashboardSection = document.getElementById('dashboardSection');
-        
-        // 检查 gapi 是否已加载
-        if (typeof gapi === 'undefined') {
-            console.warn('Google API SDK 还在加载中，等待 2 秒后重试...');
-            setTimeout(initAnalytics, 2000);
-            return;
-        }
-        
-        gapi.load('client', function() {
-            var token = localStorage.getItem('ga_token');
-            if (token) {
-                if (loginSection) loginSection.style.display = 'none';
-                if (dashboardSection) dashboardSection.style.display = 'block';
-                loadAnalyticsData();
-            } else {
-                if (loginSection) loginSection.style.display = 'none';
-                if (dashboardSection) dashboardSection.style.display = 'none';
-            }
-        });
+        if (loginSection) loginSection.style.display = 'none';
+        if (dashboardSection) dashboardSection.style.display = 'block';
+        var token = localStorage.getItem('ga_token');
+        if (!token) { showGaAuth('未授权 Google，点击右侧按钮授权后可查看流量数据'); return; }
+        hideGaAuth();
+        loadAnalyticsData();
     }
     
     // Google SDK 按钮绑定已在 window.onload 中完成
@@ -4490,7 +4513,7 @@ var CATEGORY_CONTENT = {
         startDate = startDate || '7daysAgo';
         endDate = endDate || 'today';
         var token = localStorage.getItem('ga_token');
-        if (!token) return;
+        if (!token) { showGaAuth('未授权 Google，点击右侧按钮授权后可查看流量数据'); return; }
         
         try {
             var realtimeR = await fetch(
@@ -4502,6 +4525,7 @@ var CATEGORY_CONTENT = {
                 }
             );
             
+            if (realtimeR.status === 401) { showGaAuth('Google 授权已过期（1小时有效），请点击右侧按钮重新授权'); return; }
             if (realtimeR.ok) {
                 var realtimeData = await realtimeR.json();
                 var activeUsers = realtimeData.rows ? realtimeData.rows[0].metricValues[0].value : 0;
