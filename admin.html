@@ -359,11 +359,13 @@
         var origFetch = window.fetch;
 
         function isApiUrl(url) {
-            return url.indexOf('https://carvalautopart.com/api/') === 0 || url.indexOf('/api/') === 0;
+            return url.indexOf('https://carvalautopart.com/api/') === 0 ||
+                   url.indexOf('https://carvalautopart.com/plugin-api/') === 0 ||
+                   url.indexOf('/api/') === 0 || url.indexOf('/plugin-api/') === 0;
         }
         function toPlugin(url) {
             return url.replace('https://carvalautopart.com/api/', API_BASE + '/')
-                      .replace('/api/', API_BASE + '/');
+                      .replace(/^\/api\//, API_BASE + '/');
         }
 
         window.fetch = function(input, init) {
@@ -372,10 +374,16 @@
             var opts = Object.assign({}, init || {});
             opts.credentials = 'include';
             return origFetch.call(this, toPlugin(url), opts).then(function(resp) {
-                if (resp.status === 401 && url.indexOf('/plugin-api/login') === -1 && url.indexOf('/plugin-api/logout') === -1) {
-                    showLogin('登录已过期，请重新输入密码');
-                }
-                return resp;
+                if (resp.status !== 401) return resp;
+                // 只有 Worker 登录态失效（返回 {"error":"unauthorized"}）才弹登录框；
+                // GitHub / DeepSeek 等上游 401 不算后台登录过期，不能弹登录框。
+                if (/\/(login|logout)(\?|$)/.test(url)) return resp;
+                try {
+                    return resp.clone().json().then(function(j) {
+                        if (j && j.error === 'unauthorized') showLogin('登录已过期，请重新输入密码');
+                        return resp;
+                    }).catch(function() { return resp; });
+                } catch (e) { return resp; }
             });
         };
 

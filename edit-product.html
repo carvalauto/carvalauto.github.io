@@ -12,8 +12,15 @@
     var u=url.replace(/^https?:\/\/carvalautopart\.com\/api\//,'https://carvalautopart.com/plugin-api/').replace(/^\/api\//,'/plugin-api/');
     var o=Object.assign({},init||{}); o.credentials='include';
     return of.call(this,u,o).then(function(r){
-      if(r.status===401 && !/\/plugin-api\/login/.test(u)) showLogin();
-      return r;
+      if(r.status!==401) return r;
+      // 只有 Worker 登录态失效（error=unauthorized）才弹登录框；GitHub 等上游 401 不弹
+      if(/\/(login|logout)(\?|$)/.test(u)) return r;
+      try {
+        return r.clone().json().then(function(j){
+          if(j && j.error==='unauthorized') showLogin();
+          return r;
+        }).catch(function(){ return r; });
+      } catch(e){ return r; }
     });
   };
   function showLogin(){
