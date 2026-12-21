@@ -1101,13 +1101,25 @@
         if (!force && cached && Array.isArray(cached.data) && cached.data.length && v && String(cached.version || '') === v) {
           return { list: cached.data, source: 'cache' };
         }
+        // 优先直连 OSS 公共文件（不需要登录，不会触发 401）
         try {
-          var ir = await fetch('/api/products-index?t=' + Date.now(), { cache: 'no-store' });
+          var ir = await fetch('https://carvalauto-products.oss-cn-hangzhou.aliyuncs.com/products-index.json?t=' + Date.now(), { cache: 'no-store' });
           if (ir.ok) {
             var idx = await ir.json();
             if (Array.isArray(idx) && idx.length) {
               saveIndexCache(idx, v);
               return { list: idx, source: 'index' };
+            }
+          }
+        } catch (e) {}
+        // 兜底：走 Worker（需要登录）
+        try {
+          var ir2 = await fetch('/api/products-index?t=' + Date.now(), { cache: 'no-store' });
+          if (ir2.ok) {
+            var idx2b = await ir2.json();
+            if (Array.isArray(idx2b) && idx2b.length) {
+              saveIndexCache(idx2b, v);
+              return { list: idx2b, source: 'index-worker' };
             }
           }
         } catch (e) {}
