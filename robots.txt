@@ -16,3 +16,4 @@ Disallow: /page/*
 # 提交站点地图地址
 Sitemap: https://carvalautopart.com/sitemap.xml
 Sitemap: https://carvalautopart.com/sitemap-images.xml
+Sitemap: https://carvalautopart.com/sitemap-videos.xml

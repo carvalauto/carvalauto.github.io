@@ -6,6 +6,7 @@ Build step (run by GitHub Action every 6h and on push):
   2) Generate sitemap.xml  (products + blog + static pages)
 Every sitemap URL is guaranteed to resolve.
 """
+import io
 import os
 import re
 import json
@@ -340,6 +341,62 @@ def generate_sitemap():
     print('Sitemap generated! ' + str(len(product_files)) + ' products + ' + str(len(blog_files)) + ' blog + ' + str(len(static_urls)) + ' static')
 
 
+
+def generate_video_sitemap():
+    """Video sitemap: pages that contain a <video> with an OSS/Oss mp4."""
+    product_files = collect_html_files(PRODUCTS_DIR)
+    found = []
+    for f in product_files:
+        fp = os.path.join(*f.split('/'))
+        try:
+            s = io.open(fp, encoding='utf-8').read()
+        except Exception:
+            continue
+        m = re.search(r'<video[\s\S]*?<source[^>]+src="([^"]+)"', s)
+        if not m:
+            continue
+        vurl = m.group(1)
+        # 视频地址如果已经包成了 Worker 播放代理（inline），sitemap 需要还原成真实 mp4 地址
+        if 'plugin-api/video?key=' in vurl:
+            from urllib.parse import urlparse, parse_qs, unquote
+            q = parse_qs(urlparse(vurl).query)
+            k = (q.get('key') or [''])[0]
+            if k:
+                vurl = 'https://carvalauto-products.oss-cn-hangzhou.aliyuncs.com/' + unquote(k)
+        tm = re.search(r'poster="([^"]+)"', s)
+        thumb = tm.group(1) if tm else ''
+        if thumb:
+            thumb = thumb.replace('https://carvalautopart.com/plugin-api/video?key=', 'https://carvalauto-products.oss-cn-hangzhou.aliyuncs.com/')
+        title_m = re.search(r'<title>([\s\S]*?)</title>', s)
+        title = title_m.group(1).strip() if title_m else f
+        desc_m = re.search(r'<meta name="description" content="([^"]*)"', s)
+        desc = desc_m.group(1) if desc_m else ''
+        import html as htmlmod
+        found.append((BASE + '/' + f, title, desc, vurl, thumb, htmlmod.escape(title, quote=True)))
+
+    if not found:
+        print('no videos found')
+        return
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"',
+             '        xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">']
+    for page_url, title, desc, vurl, thumb, etitle in found:
+        lines += ['  <url>', '    <loc>' + esc(page_url) + '</loc>']
+        lines += ['    <video:video>',
+                  '      <video:thumbnail_loc>' + esc(thumb) + '</video:thumbnail_loc>',
+                  '      <video:title>' + esc(title[:100]) + '</video:title>',
+                  '      <video:description>' + esc(desc[:2048] or title[:100]) + '</video:description>',
+                  '      <video:content_loc>' + esc(vurl) + '</video:content_loc>',
+                  '      <video:duration>10</video:duration>',
+                  '    </video:video>',
+                  '  </url>']
+    lines.append('</urlset>')
+    with open('sitemap-videos.xml', 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines))
+    print('Video sitemap generated: ' + str(len(found)) + ' videos')
+    return found
+
+
 def generate_category_pages():
     import subprocess
     try:
@@ -355,3 +412,4 @@ if __name__ == '__main__':
     generate_blog_pages()
     generate_category_pages()
     generate_sitemap()
+    generate_video_sitemap()
