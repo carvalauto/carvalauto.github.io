@@ -505,10 +505,31 @@ function updateLastUpdateTime() {
 }
 
 function detectItemsPerPage() {
-    itemsPerPage = window.innerWidth <= 768 ? 10 : 50;
+    // Keep every page full: page size = actual grid columns * rows (no empty slots at the end).
+    var cols = 2;
+    if (window.innerWidth > 768) {
+        var grid = document.getElementById('productsGrid');
+        var w = grid ? grid.clientWidth : 0;
+        var gap = 20;
+        if (grid) {
+            var cs = window.getComputedStyle(grid);
+            gap = parseFloat(cs.columnGap || cs.gap) || 20;
+        }
+        cols = w > 0 ? Math.max(1, Math.floor((w + gap) / (260 + gap))) : 4;
+    }
+    var target = window.innerWidth <= 768 ? 10 : 50;
+    var rows = Math.max(1, Math.round(target / cols));
+    itemsPerPage = cols * rows;
 }
 detectItemsPerPage();
-window.addEventListener('resize', detectItemsPerPage);
+var __resizeTimer = null;
+window.addEventListener('resize', function () {
+    clearTimeout(__resizeTimer);
+    __resizeTimer = setTimeout(function () {
+        detectItemsPerPage();
+        if (typeof productsData !== 'undefined' && productsData.length) renderProducts();
+    }, 150);
+});
 
 var categoryLabels = { japanese: 'Japanese', korean: 'Korean', german: 'German', chinese: 'Chinese', oil: 'Engine Oil', other: 'Other' };
 var defaultProducts = [
