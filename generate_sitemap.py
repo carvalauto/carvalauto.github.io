@@ -413,3 +413,11 @@ if __name__ == '__main__':
     generate_category_pages()
     generate_sitemap()
     generate_video_sitemap()
+    try:
+        import subprocess, sys
+        r = subprocess.run([sys.executable, 'inject_wechat.py'], capture_output=True, text=True)
+        print((r.stdout or '').strip())
+        if r.returncode != 0:
+            print('wechat inject stderr:', (r.stderr or '')[:300])
+    except Exception as e:
+        print('wechat inject skipped:', e)
