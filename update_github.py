@@ -62,12 +62,8 @@ def publish_via_api():
 def main():
     sh('git', 'config', 'user.email', 'github-actions[bot]@users.noreply.github.com')
     sh('git', 'config', 'user.name', 'github-actions[bot]')
-    targets = ['blog', 'parts', 'brands', 'sitemap.xml',
-               'parts.html', 'brands.html', 'vehicles.html',
-               'american-cars.html', 'european-cars.html']
-    existing = [t for t in targets if os.path.exists(t)]
-    if existing:
-        sh('git', 'add', '-A', *existing)
+    if True:
+        sh('git', 'add', '-A')
         r = sh('git', 'commit', '-m', 'Auto-generate category/blog pages + sitemap')
         if 'nothing to commit' not in (r.stdout + r.stderr):
             sh('git', 'fetch', 'origin', 'main')
