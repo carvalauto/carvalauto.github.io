@@ -790,9 +790,32 @@
         function toggleNav() { document.getElementById('mobileNav').classList.toggle('open'); document.getElementById('navOverlay').classList.toggle('show'); }
         function closeNav() { document.getElementById('mobileNav').classList.remove('open'); document.getElementById('navOverlay').classList.remove('show'); }
         
-        function detectItemsPerPage() { itemsPerPage = window.innerWidth <= 768 ? 20 : 50; }
+        function detectItemsPerPage() {
+            // Keep every page full: page size = actual grid columns * rows (no empty slots at the end).
+            var cols = 2;
+            if (window.innerWidth > 768) {
+                var grid = document.getElementById('productsGrid');
+                var w = grid ? grid.clientWidth : 0;
+                var gap = 20;
+                if (grid) {
+                    var cs = window.getComputedStyle(grid);
+                    gap = parseFloat(cs.columnGap || cs.gap) || 20;
+                }
+                cols = w > 0 ? Math.max(1, Math.floor((w + gap) / (260 + gap))) : 4;
+            }
+            var target = window.innerWidth <= 768 ? 20 : 50;
+            var rows = Math.max(1, Math.round(target / cols));
+            itemsPerPage = cols * rows;
+        }
         detectItemsPerPage();
-        window.addEventListener('resize', detectItemsPerPage);
+        var __resizeTimer = null;
+        window.addEventListener('resize', function () {
+            clearTimeout(__resizeTimer);
+            __resizeTimer = setTimeout(function () {
+                detectItemsPerPage();
+                if (typeof productsData !== 'undefined' && productsData.length) renderProducts();
+            }, 150);
+        });
         
         async function loadProducts() {
             try {
@@ -846,6 +869,7 @@
             document.getElementById('countDisplay').textContent = filtered.length;
             
             const totalPages = Math.ceil(filtered.length / itemsPerPage);
+            if (currentPage > totalPages) currentPage = Math.max(1, totalPages);
             const start = (currentPage - 1) * itemsPerPage;
             const end = start + itemsPerPage;
             const pageData = filtered.slice(start, end);
